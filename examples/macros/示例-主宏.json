@@ -1,0 +1,9 @@
+[
+    // 演示 import 与 loop：先在编辑器中把 examples/macros 下的文件复制到 宏/示例/
+    ["import", "宏/示例/示例-子宏.json"],
+    ["loop", 3, [
+        ["kd", "q", 50],
+        ["ku", "q", 80]
+    ]],
+    ["wait", 200]
+]

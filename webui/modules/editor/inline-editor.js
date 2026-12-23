@@ -1,0 +1,342 @@
+import { state } from '../core/state.js';
+import { q } from '../core/dom.js';
+import { parseNumber, parseDelay, pathKey, isRawRow, getRecoverableActionFromNoteText } from './action-model.js';
+import { setSelectedLine, getActionAtPath, getActionAndContainerByPath } from './action-ops.js';
+import { getDefaultForType, getActionFormUi, updateActionFormUiForType, fillActionEditorByAction } from './action-form.js';
+import { RECOVERABLE_NOTE_PREFIX } from '../core/constants.js';
+import { apiCall } from '../core/api.js';
+
+export function startInlineEdit(view, path, renderViewList) {
+  if (state.batchCommentMode) return;
+  const action = getActionAtPath(view, path);
+  if (!action) return;
+  setSelectedLine(view, path, 'action');
+  fillActionEditorByAction(action);
+  // ★ 进入编辑态时拍下这份动作自己的表单快照（按 view + 路径隔离）。
+  //   退出时只认这份快照，不被其它宏/其它行覆盖。
+  if (typeof state.beginActionEdit === 'function') state.beginActionEdit(view, path);
+  view.inlineEditingPathKey = pathKey(path);
+  renderViewList(view);
+}
+
+export function getInlineEditorValues(action) {
+  if (isRawRow(action)) {
+    return { type: 'custom', arg1: String(action.__raw ?? ''), arg2: '' };
+  }
+  const cmd = String(action[0] ?? '').trim().toLowerCase();
+  if (cmd === 'view') {
+    const vec = Array.isArray(action[1]) ? action[1] : [0, 0];
+    return {
+      type: cmd,
+      arg1: `${parseNumber(vec[0], 0)},${parseNumber(vec[1], 0)}`,
+      arg2: String(Math.max(1, parseNumber(action[2], 50))),
+    };
+  }
+  if (cmd === 'wait') {
+    return { type: cmd, arg1: String(parseDelay(action[1], 50)), arg2: '' };
+  }
+  if (cmd === 'move_to') {
+    return {
+      type: cmd,
+      arg1: `${parseNumber(action[1], 0)},${parseNumber(action[2], 0)}`,
+      arg2: String(Math.max(0, parseNumber(action[3], 150))),
+    };
+  }
+  if (cmd === 'scroll') {
+    return { type: cmd, arg1: String(parseNumber(action[1], 0)), arg2: '' };
+  }
+  if (cmd === 'loop') {
+    return { type: cmd, arg1: String(Math.max(1, parseNumber(action[1], 1))), arg2: '' };
+  }
+  if (cmd === 'pack') {
+    return { type: cmd, arg1: String(action[1] ?? ''), arg2: '' };
+  }
+  if (cmd === 'import' || cmd === 'note') {
+    return { type: cmd, arg1: String(action[1] ?? ''), arg2: '' };
+  }
+  if (cmd === 'ext') {
+    const args = Array.isArray(action) ? action.slice(2) : [];
+    return { type: cmd, arg1: String(action[1] ?? ''), arg2: args.length ? JSON.stringify(args) : '' };
+  }
+  if (['kd', 'ku', 'md', 'mu'].includes(cmd)) {
+    return {
+      type: cmd,
+      arg1: String(action[1] ?? getDefaultForType(cmd).arg1),
+      arg2: String(parseDelay(action[2], 50)),
+    };
+  }
+  // 未识别指令 → 以"自定义原文"编辑
+  return { type: 'custom', arg1: JSON.stringify(action), arg2: '' };
+}
+
+export function appendInlineEditorRow(view, list, line, lineKey, callbacks) {
+  const { toggleCommentForPath, renderViewList, updateCurrentActionFromEditor } = callbacks;
+  const action = line.action;
+
+  // 未识别/未解析的原文行：提供原始文本直接编辑（保存时原样写回）
+  if (isRawRow(action)) {
+    appendRawEditorRow(view, list, line, lineKey, { renderViewList });
+    return;
+  }
+
+  const values = getInlineEditorValues(action);
+  const ui = getActionFormUi(values.type);
+
+  const editorLi = document.createElement('li');
+  editorLi.className = 'action-inline-editor';
+  editorLi.dataset.inlineEditorFor = lineKey;
+
+  const idxStub = document.createElement('span');
+  idxStub.className = 'action-index';
+  idxStub.textContent = '';
+
+  const body = document.createElement('div');
+  body.className = 'action-inline-editor-body';
+
+  const row1 = document.createElement('div');
+  row1.className = ui.showArg2 ? 'inline-edit-grid' : 'inline-edit-grid single';
+
+  const arg1Wrap = document.createElement('div');
+  arg1Wrap.className = 'inline-edit-cell';
+  const arg1Label = document.createElement('label');
+  arg1Label.className = 'inline-edit-label';
+  arg1Label.textContent = ui.arg1Label || '参数1';
+  const arg1Options = Array.isArray(ui.arg1Options) && ui.arg1Options.length > 0 ? ui.arg1Options : null;
+  let arg1Input;
+  if (arg1Options) {
+    arg1Input = document.createElement('select');
+    arg1Options.forEach((opt) => {
+      const option = document.createElement('option');
+      option.value = opt;
+      option.textContent = opt;
+      arg1Input.appendChild(option);
+    });
+    arg1Input.value = arg1Options.includes(values.arg1) ? values.arg1 : arg1Options[0];
+  } else {
+    arg1Input = document.createElement('input');
+    arg1Input.type = 'text';
+    arg1Input.value = values.arg1;
+    arg1Input.placeholder = ui.arg1Placeholder || '';
+  }
+  arg1Wrap.appendChild(arg1Label);
+  arg1Wrap.appendChild(arg1Input);
+  row1.appendChild(arg1Wrap);
+
+  let arg2Input = null;
+  if (ui.showArg2) {
+    const arg2Wrap = document.createElement('div');
+    arg2Wrap.className = 'inline-edit-cell';
+    const arg2Label = document.createElement('label');
+    arg2Label.className = 'inline-edit-label';
+    arg2Label.textContent = ui.arg2Label || '参数2';
+    arg2Input = document.createElement('input');
+    arg2Input.type = 'text';
+    arg2Input.value = values.arg2;
+    arg2Input.placeholder = ui.arg2Placeholder || '';
+    arg2Wrap.appendChild(arg2Label);
+    arg2Wrap.appendChild(arg2Input);
+    row1.appendChild(arg2Wrap);
+  }
+
+  const actions = document.createElement('div');
+  actions.className = 'inline-actions inline-edit-actions';
+  const btnApply = document.createElement('button');
+  btnApply.type = 'button';
+  btnApply.className = 'primary inline-edit-btn';
+  btnApply.textContent = '应用修改';
+  actions.appendChild(btnApply);
+
+  const currentCmd = String(action[0] ?? '').trim().toLowerCase();
+  const recoverable = currentCmd === 'note' ? getRecoverableActionFromNoteText(action[1], RECOVERABLE_NOTE_PREFIX) : null;
+
+  let btnExpand = null;
+  let expandConfirmed = false;
+  if (currentCmd === 'import') {
+    btnExpand = document.createElement('button');
+    btnExpand.type = 'button';
+    btnExpand.className = 'inline-edit-btn';
+    btnExpand.style.background = 'rgba(255, 190, 85, 0.75)';
+    btnExpand.style.color = '#1a2d3e';
+    btnExpand.textContent = '打包展开';
+    btnExpand.title = '把子宏内容复制进来，生成一个可折叠的「动作包」。改动作包不会影响原路径的子宏文件。可用 Ctrl+Z 撤销。';
+    actions.appendChild(btnExpand);
+
+    btnExpand.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      if (!expandConfirmed) {
+        expandConfirmed = true;
+        btnExpand.textContent = '确认打包';
+        btnExpand.style.background = 'rgba(230, 126, 34, 0.85)';
+        return;
+      }
+      const macroPath = arg1Input.value.trim();
+      if (!macroPath) return;
+      try {
+        const data = await apiCall('read_macro', macroPath);
+        const importedRows = Array.isArray(data?.rows) ? data.rows : [];
+        if (importedRows.length === 0) {
+          alert('子宏内容为空');
+          return;
+        }
+        // 包名默认取子宏文件名（去扩展名），用户可在包里双击改名
+        const baseName = String(macroPath).split('/').pop().replace(/\.json$/i, '');
+        const packName = baseName || '动作包';
+        if (typeof callbacks.convertImportToPack === 'function') {
+          callbacks.convertImportToPack(view, line.path, packName, importedRows);
+        }
+        view.inlineEditingPathKey = null;
+        view.inlineEditBuffer = null;
+        renderViewList(view);
+      } catch (err) {
+        alert(`打包失败: ${err.message}`);
+      }
+    });
+  }
+
+  // 动作包：允许「解包」——把包里的动作摊回父级（等价于撤销打包，但可主动做）
+  if (currentCmd === 'pack') {
+    const btnUnpack = document.createElement('button');
+    btnUnpack.type = 'button';
+    btnUnpack.className = 'inline-edit-btn';
+    btnUnpack.textContent = '解包';
+    btnUnpack.title = '把动作包里的动作摊平到当前位置（动作包本身消失）。可用 Ctrl+Z 撤销。';
+    actions.appendChild(btnUnpack);
+
+    btnUnpack.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (typeof callbacks.unpackAction === 'function') {
+        callbacks.unpackAction(view, line.path);
+      }
+      view.inlineEditingPathKey = null;
+      view.inlineEditBuffer = null;
+      renderViewList(view);
+    });
+  }
+
+  if (currentCmd !== 'note' || recoverable) {
+    const btnToggle = document.createElement('button');
+    btnToggle.type = 'button';
+    btnToggle.className = 'inline-edit-btn';
+    btnToggle.textContent = currentCmd === 'note' ? '恢复动作' : '注释动作';
+    actions.appendChild(btnToggle);
+
+    btnToggle.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const ok = toggleCommentForPath(view, line.path, { silent: false });
+      if (ok) renderViewList(view);
+    });
+  }
+
+  body.appendChild(row1);
+  body.appendChild(actions);
+
+  const applyToMainForm = () => {
+    q('#actionType').value = values.type;
+    updateActionFormUiForType(values.type);
+    q('#actionArg1').value = arg1Input.value;
+    q('#actionArg2').value = arg2Input ? arg2Input.value : '';
+    setSelectedLine(view, line.path, 'action');
+    if (typeof state.updateActionEditBuffer === 'function') state.updateActionEditBuffer(view, line.path);
+    if (typeof state.onFocusView === 'function') state.onFocusView(view);
+  };
+
+  arg1Input.addEventListener('input', () => { applyToMainForm(); });
+  if (arg2Input) arg2Input.addEventListener('input', () => { applyToMainForm(); });
+
+  const keepEditing = () => {
+    view.inlineEditingPathKey = lineKey;
+    setSelectedLine(view, line.path, 'action');
+    if (typeof state.onFocusView === 'function') state.onFocusView(view);
+  };
+
+  arg1Input.addEventListener('focus', keepEditing);
+  if (arg2Input) arg2Input.addEventListener('focus', keepEditing);
+
+  btnApply.addEventListener('click', (e) => {
+    e.stopPropagation();
+    applyToMainForm();
+    if (typeof state.finalizeActionEdit === 'function') {
+      state.finalizeActionEdit(view);
+      // 保持原来的交互：应用后仍停留在这一行的编辑态
+      if (typeof state.beginActionEdit === 'function') state.beginActionEdit(view, line.path);
+    } else {
+      updateCurrentActionFromEditor({ silent: true, view, actionPath: line.path });
+    }
+    view.inlineEditingPathKey = lineKey;
+    renderViewList(view);
+  });
+
+  editorLi.addEventListener('click', (e) => { e.stopPropagation(); keepEditing(); });
+
+  editorLi.appendChild(idxStub);
+  editorLi.appendChild(body);
+  list.appendChild(editorLi);
+}
+
+// 未识别行的原始文本编辑器
+function appendRawEditorRow(view, list, line, lineKey, { renderViewList }) {
+  const editorLi = document.createElement('li');
+  editorLi.className = 'action-inline-editor action-inline-editor-raw';
+  editorLi.dataset.inlineEditorFor = lineKey;
+
+  const idxStub = document.createElement('span');
+  idxStub.className = 'action-index';
+  idxStub.textContent = '';
+
+  const body = document.createElement('div');
+  body.className = 'action-inline-editor-body';
+
+  const hint = document.createElement('div');
+  hint.className = 'inline-edit-label';
+  hint.textContent = '未识别的行 · 可直接编辑原始内容（保存时原样写回，不会被丢弃）';
+  body.appendChild(hint);
+
+  const ta = document.createElement('textarea');
+  ta.className = 'raw-line-editor';
+  ta.rows = 3;
+  ta.value = String(line.action.__raw ?? '');
+  body.appendChild(ta);
+
+  const syncRawBuffer = () => {
+    if (typeof state.updateActionEditBuffer === 'function') {
+      state.updateActionEditBuffer(view, line.path, ta.value);
+    }
+  };
+  ta.addEventListener('input', syncRawBuffer);
+  ta.addEventListener('focus', syncRawBuffer);
+
+  const actions = document.createElement('div');
+  actions.className = 'inline-actions inline-edit-actions';
+
+  const btnApply = document.createElement('button');
+  btnApply.type = 'button';
+  btnApply.className = 'primary inline-edit-btn';
+  btnApply.textContent = '应用修改';
+  btnApply.addEventListener('click', (e) => {
+    e.stopPropagation();
+    syncRawBuffer();
+    if (typeof state.finalizeActionEdit === 'function') {
+      state.finalizeActionEdit(view);
+    } else {
+      const found = getActionAndContainerByPath(view, line.path);
+      if (found) found.container[found.index] = { __raw: ta.value };
+    }
+    view.inlineEditingPathKey = null;
+    view.inlineEditBuffer = null;
+    renderViewList(view);
+  });
+  actions.appendChild(btnApply);
+  body.appendChild(actions);
+
+  const keepEditing = () => {
+    syncRawBuffer();
+    view.inlineEditingPathKey = lineKey;
+    setSelectedLine(view, line.path, 'action');
+    if (typeof state.onFocusView === 'function') state.onFocusView(view);
+  };
+  editorLi.addEventListener('click', (e) => { e.stopPropagation(); keepEditing(); });
+
+  editorLi.appendChild(idxStub);
+  editorLi.appendChild(body);
+  list.appendChild(editorLi);
+}

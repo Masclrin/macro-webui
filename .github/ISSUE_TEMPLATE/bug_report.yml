@@ -1,0 +1,38 @@
+name: Bug 反馈
+description: 报告软件异常或报错
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么？期望的结果是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 出现 ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 软件版本
+      placeholder: 如 3.3.0（exe 版 / 源码运行）
+  - type: input
+    id: env
+    attributes:
+      label: 系统与 Python 版本
+      placeholder: Windows 11 / Python 3.13
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或截图
+      description: 请先打码个人路径与账号信息
+      render: text
