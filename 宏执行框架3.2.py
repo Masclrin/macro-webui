@@ -63,8 +63,8 @@ from engine.input_sendinput import (
 # 宏文件绑定 (键盘名 / 鼠标侧键（mouse_x1/mouse_x2）: 宏文件路径或路径列表)
 MACRO_BINDINGS = {
     #"caps_lock": "宏/2茜猫伊2轮.json",
-    "caps_lock": "宏/预设宏/按键测试.json",
-    "v": "宏/6丝大赚.json",
+    #"caps_lock": "宏/预设宏/按键测试.json",
+    #"v": "宏/6丝大赚.json",
     #"f2": "宏/宏2.json",
     #"mouse_x1": "宏/ZQzsZzz.json",   # 鼠标后退侧键(4号)
     #"mouse_x2": "宏/侧键宏2.json",    # 鼠标前进侧键(5号)

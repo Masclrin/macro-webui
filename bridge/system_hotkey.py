@@ -159,8 +159,11 @@ class SystemHotkeyManager:
             print(f"[系统热键] {self._error}")
 
     def _message_loop(self, config: Dict[str, str]) -> None:
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        # 使用独立的 WinDLL 实例：避免本模块给 PeekMessageW 等函数设置 argtypes 时
+        # 污染全局 ctypes.windll.user32，导致 pynput 的监听线程报
+        # "expected LP_MSG instance instead of pointer to MSG" 而直接退出（打包版必现）。
+        user32 = ctypes.WinDLL('user32')
+        kernel32 = ctypes.WinDLL('kernel32')
         # 64 位下必须显式声明，否则 HWND 被当成 32 位 int 截断，注册必失败
         user32.CreateWindowExW.restype = wintypes.HWND
         user32.CreateWindowExW.argtypes = [
